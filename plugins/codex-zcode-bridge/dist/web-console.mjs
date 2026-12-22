@@ -15772,6 +15772,7 @@ async function runTaskConsoleMain(argv = process2.argv.slice(2)) {
       costLab,
       runtimeCompatibility,
       executorStatus: async () => {
+        await client.connect();
         const response = await client.request("executorStatus", {});
         if (!response.ok) throw Object.assign(new Error(response.error?.message ?? "EXECUTOR_STATUS_FAILED"), {
           code: response.error?.code ?? "EXECUTOR_STATUS_FAILED"

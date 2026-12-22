@@ -26,7 +26,7 @@ import { authorityRootDigest } from "../src/executor/lease.js";
 import { createPlatformProbe } from "../src/runtime/process-probe.js";
 import { startExecutorControlServer } from "../src/executor/control-server.js";
 import { executorPipeName } from "../src/executor/pipe.js";
-import { taskConsoleAutostartEnabled } from "../src/web/console-link.js";
+import { resolveTaskConsoleLink, taskConsoleAutostartEnabled } from "../src/web/console-link.js";
 
 test("Task Console autostart honors only explicit opt-out values", () => {
   assert.equal(taskConsoleAutostartEnabled({}), true);
@@ -961,7 +961,7 @@ test("A second Console process reuses the same Authority URL instead of creating
   const root = mkdtempSync(path.join(tmpdir(), "web-console-reuse-"));
   const pipe = executorPipeName(root);
   const authority = controlManager();
-  const control = await startExecutorControlServer({
+  let control = await startExecutorControlServer({
     pipeName: pipe,
     manager: authority,
     leaseId: "lease-console-reuse",
@@ -997,6 +997,27 @@ test("A second Console process reuses the same Authority URL instead of creating
     const inspection = await inspectTaskConsoleDiscovery(root, createPlatformProbe());
     assert.equal(inspection.state, "active_owner");
     assert.equal(inspection.record?.console_id, firstReady.console_id);
+
+    // Keep the Console alive across an Executor restart on the same pipe.
+    await control.close();
+    assert.ok(inspection.record);
+    const offline = await fetchTaskConsoleSession(inspection.record);
+    assert.equal(offline.executor.state, "unavailable");
+    assert.equal(offline.executor.lease_id, undefined);
+    control = await startExecutorControlServer({
+      pipeName: pipe,
+      manager: authority,
+      leaseId: "lease-after-restart",
+    });
+    const options = { dataRoot: root, settingsDirectory: root, taskId: "task-a", noStart: true };
+    const link = await resolveTaskConsoleLink({ ...options, leaseId: "lease-after-restart" });
+    assert.equal(link.console_reused, true);
+    assert.equal(link.console_id, firstReady.console_id);
+    assert.equal(link.web_url, `${firstReady.url}?task_id=task-a`);
+    await assert.rejects(
+      resolveTaskConsoleLink({ ...options, leaseId: "lease-console-reuse", timeoutMs: 500 }),
+      { code: "WEB_CONSOLE_LEASE_MISMATCH" },
+    );
   } finally {
     for (const child of [first, second]) {
       if (child && child.exitCode === null) child.kill();

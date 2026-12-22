@@ -116,6 +116,8 @@ export async function runTaskConsoleMain(argv: readonly string[] = process.argv.
       costLab,
       runtimeCompatibility,
       executorStatus: async () => {
+        // The Console can outlive the Executor that served its startup check.
+        await client.connect();
         const response = await client.request("executorStatus", {});
         if (!response.ok) throw Object.assign(new Error(response.error?.message ?? "EXECUTOR_STATUS_FAILED"), {
           code: response.error?.code ?? "EXECUTOR_STATUS_FAILED",
