@@ -1,3 +1,4 @@
+import { loadOfficialHostProviderRuntimeAuthFactory } from "./official-host-adapter.js";
 // Streaming ZCode Protocol adapter. The wire protocol is versioned with the
 // installed ZCode runtime; docs/INTERFACES.md records the event cursor and
 // replay boundary, and docs/ZCODE_RUNTIME.md the runtime configuration edge.
@@ -49,7 +50,7 @@ import { forwardOfficialEndpointEnv } from "../runtime/official-builtin-registry
 import {
   accountProviderRuleFacts,
   BIGMODEL_START_PLAN_PROVIDER_ID,
-  buildAccountProviderPayload,
+  buildLiveAccountProviderPayload,
   catalogProviderId,
   currentBuiltinRegistryRevision,
   testOnlyRuntimeAuthReply,
@@ -766,16 +767,15 @@ export class ZCodeAppServerAdapter implements CodingAgentAdapter {
       const exactStartPlanRegistryValid = taskProviderFacts?.planKind === "start-plan"
         && taskProviderFacts.accountType === "bigmodel";
       const startPlanSelected = taskProviderId === BIGMODEL_START_PLAN_PROVIDER_ID && exactStartPlanRegistryValid;
-      let accountProviderPayload: ReturnType<typeof buildAccountProviderPayload>;
+      let accountProviderPayload: Awaited<ReturnType<typeof buildLiveAccountProviderPayload>>;
       try {
-        accountProviderPayload = buildAccountProviderPayload(
-          config,
-          startPlanSelected
+        accountProviderPayload = await buildLiveAccountProviderPayload(config, this.#homeDir, entry.abort.signal, {
+          taskProviderId,
+          factoryLoader: loadOfficialHostProviderRuntimeAuthFactory,
+          verifiedSelection: startPlanSelected
             ? { providerId: BIGMODEL_START_PLAN_PROVIDER_ID, modelId: task.model!.model_id }
             : undefined,
-          this.#homeDir,
-          taskProviderId,
-        );
+        });
       } catch (error) {
         if (startPlanSelected) {
           return this.#startPlanReadinessFailure(entry, error instanceof Error && error.message === "start_plan_model_not_registered"

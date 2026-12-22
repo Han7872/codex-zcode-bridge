@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { buildLiveAccountProviderPayload } from "../src/runtime/account-provider.js";
 import { BridgeError } from "../src/runtime/errors.js";
 import { findPackageRoot, loadPersistedRuntimeEnvironment, NodeRuntimeResolver } from "../src/runtime/resolver.js";
 
@@ -334,4 +335,47 @@ test("findPackageRoot recognizes an installed plugin without package.json", () =
   } finally {
     cleanup();
   }
+});
+
+test("native login requires both markers and a live OAuth verdict for the selected Coding Plan", async () => {
+  const { root, cleanup } = makeFixture();
+  try {
+    const install = makeInstall(root);
+    const dir = path.join(root, ".zcode", "v2");
+    mkdirSync(dir, { recursive: true });
+    const personal = path.join(dir, "provider_config.json");
+    writeFileSync(personal, STUB_PERSONAL);
+    const providerId = "account:bigmodel-individual-coding-plan";
+    const access = { type: "zhipu-account", accountType: "bigmodel", mode: "individual-coding-plan" };
+    const rule = { providerId, config: { access, builtinModelIds: ["fixture"] } };
+    writeFileSync(path.join(install, "resources/config/provider/zcode-builtin.json"),
+      JSON.stringify({ revision: 5, config: { providerConfigRules: { providerRules: [rule] } } }));
+    writeFileSync(path.join(dir, "setting.json"), JSON.stringify({
+      providerFamilyDomain: "bigmodel", providerFamilyConnectionSelections: { bigmodel: { kind: access.mode } },
+    }));
+    const resolver = new NodeRuntimeResolver({ env: { ZCODE_WINDOWS_APP_INSTALL_DIR: install }, homeDir: root, packageRoot: root });
+    writeFileSync(path.join(dir, "credentials.json"), "{}");
+    await assert.rejects(resolver.resolve(), /no provider rules/);
+    writeFileSync(path.join(dir, "credential-source"), "fixture");
+    const config = await resolver.resolve();
+    const signal = new AbortController().signal;
+    for (const ok of [false, true]) {
+      const result = await buildLiveAccountProviderPayload(config, root, signal, {
+        taskProviderId: providerId,
+        factoryLoader: async () => ({ resolveCurrentAccountAccess }) => ({
+          async resolveProviderRuntimeRequest(request) {
+            assert.equal(request.providerId, providerId);
+            assert.ok(await resolveCurrentAccountAccess(access));
+            assert.equal(await resolveCurrentAccountAccess({ ...access, mode: "start-plan" }), null);
+            return { headersApplied: ok, requestAuth: { apiKey: "fixture-only" } };
+          },
+        }),
+      });
+      assert.equal(result?.states[providerId]?.entitled, ok);
+      assert.equal(result?.providers[providerId]?.access.entitled, ok);
+      assert.equal(JSON.stringify(result).includes("fixture-only"), false);
+    }
+    writeFileSync(personal, JSON.stringify({ config: {} }));
+    await assert.rejects(resolver.resolve(), /no provider rules/);
+  } finally { cleanup(); }
 });

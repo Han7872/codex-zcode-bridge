@@ -580,7 +580,7 @@ var init_official_builtin_registry = __esm({
 
 // src/runtime/account-provider.ts
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
+import { existsSync as existsSync3, lstatSync, readFileSync as readFileSync3 } from "node:fs";
 import path7 from "node:path";
 function buildAccountProviderPayload(config2, verifiedSelection, homeDir, taskProviderId) {
   const source = readAccountProviderSource(config2, verifiedSelection, homeDir, taskProviderId);
@@ -603,6 +603,64 @@ function buildAccountProviderPayload(config2, verifiedSelection, homeDir, taskPr
     providers,
     states
   };
+}
+function hasNativeAccountState(personal) {
+  const dir = zcodeV2DataDir(personal);
+  if (!dir) return false;
+  try {
+    return ["credentials.json", "credential-source"].every((name) => {
+      const stat2 = lstatSync(path7.join(dir, name));
+      return stat2.isFile() && stat2.size > 0;
+    });
+  } catch {
+    return false;
+  }
+}
+function nativeCodingPlan(config2, homeDir, requested) {
+  if (!hasNativeAccountState(config2.providerPersonalConfigFile)) return null;
+  const settings = readJson(accountSettingFile(homeDir));
+  const family = settings?.providerFamilyDomain;
+  if (family !== "bigmodel" && family !== "zai") return null;
+  const selection = asRecord(asRecord(settings?.providerFamilyConnectionSelections)[family]);
+  if (selection.kind !== "individual-coding-plan") return null;
+  const providerId = "account:" + family + "-individual-coding-plan";
+  if (requested && requested !== providerId) return null;
+  const rule = readProviderRules(readJson(config2.providerBuiltinConfigFile)).find((item) => isRecord3(item) && item.providerId === providerId);
+  const access = rule?.config?.access;
+  const models = rule?.config?.builtinModelIds;
+  if (access?.type !== "zhipu-account" || access.accountType !== family || access.mode !== selection.kind || !Array.isArray(models)) return null;
+  const modelId = models.find(isNonEmptyString);
+  return modelId ? { providerId, modelId, access, family } : null;
+}
+async function buildLiveAccountProviderPayload(config2, homeDir, signal, options) {
+  const payload = buildAccountProviderPayload(config2, options.verifiedSelection, homeDir, options.taskProviderId);
+  if (!payload || options.verifiedSelection) return payload;
+  const plan = nativeCodingPlan(config2, homeDir, options.taskProviderId);
+  if (!plan) return payload;
+  const { providerId, family, modelId, access } = plan;
+  const provider = payload.providers[providerId];
+  const state = payload.states[providerId];
+  const dataBaseDir = zcodeDataBaseDir(config2.providerPersonalConfigFile);
+  if (!provider || !state || !dataBaseDir) return payload;
+  const factory = await options.factoryLoader(options.workerModuleUrl);
+  const service = factory({
+    dataBaseDir,
+    resolveCurrentAccountAccess: async (candidate) => candidate.type === access.type && candidate.accountType === family && candidate.mode === access.mode && nativeCodingPlan(config2, homeDir, providerId)?.modelId === modelId ? { type: access.type, family, planKind: access.mode } : null
+  });
+  signal.throwIfAborted();
+  const result = await service.resolveProviderRuntimeRequest({
+    providerId,
+    accountAccess: access,
+    modelSelection: { providerId, modelId },
+    reason: "usage"
+  }, { signal: AbortSignal.any([signal, AbortSignal.timeout(15e3)]) });
+  signal.throwIfAborted();
+  const entitled = result.headersApplied === true && isRecord3(result.requestAuth) && isNonEmptyString(result.requestAuth.apiKey) && nativeCodingPlan(config2, homeDir, providerId)?.modelId === modelId;
+  provider.access.entitled = entitled;
+  state.entitled = entitled;
+  state.availability = entitled ? "available" : "unavailable";
+  payload.revision = accountProviderRevision(payload.basedOnZCodeBuiltinRevision, payload.providers, payload.states);
+  return payload;
 }
 function accountSettingFile(homeDir) {
   return path7.join(homeDir, ".zcode", "v2", "setting.json");
@@ -1074,11 +1132,7 @@ var init_resolver = __esm({
         this.#validateBuiltinConfig(selection.path);
         return selection.path;
       }
-      /**
-       * Structure validation only. The verified differential signal for the
-       * CLI-created stub is an empty providerRules map (see docs/ZCODE_RUNTIME.md);
-       * rejecting it implements "never silently select a known stub".
-       */
+      // An empty personal collection is valid only alongside native login state.
       #validatePersonalConfig(filePath) {
         const parsed = this.#readJsonConfig(filePath, "personal provider config");
         const config2 = parsed["config"];
@@ -1091,6 +1145,7 @@ var init_resolver = __esm({
         const providerConfigRules = config2["providerConfigRules"];
         const rules = isPlainObject(providerConfigRules) ? providerConfigRules["providerRules"] : void 0;
         if (!isNonEmptyCollection(rules)) {
+          if ((Array.isArray(rules) || isPlainObject(rules)) && hasNativeAccountState(filePath)) return;
           throw new BridgeError(
             "provider_config_invalid",
             `Personal provider config contains no provider rules (this matches the known CLI-created stub shape): ${filePath}`
@@ -3611,7 +3666,7 @@ __export(store_exports, {
 import { DatabaseSync } from "node:sqlite";
 import { createHash as createHash16, randomUUID as randomUUID4 } from "node:crypto";
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync8, lstatSync as lstatSync2, realpathSync as realpathSync3, readFileSync as readFileSync8, writeFileSync as writeFileSync2, openSync as openSync4, closeSync as closeSync4, fsyncSync, unlinkSync as unlinkSync3, renameSync as renameSync3, statSync as statSync5, readSync as readSync3 } from "node:fs";
+import { existsSync as existsSync8, lstatSync as lstatSync3, realpathSync as realpathSync3, readFileSync as readFileSync8, writeFileSync as writeFileSync2, openSync as openSync4, closeSync as closeSync4, fsyncSync, unlinkSync as unlinkSync3, renameSync as renameSync3, statSync as statSync5, readSync as readSync3 } from "node:fs";
 import path17 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 function canonical4(value) {
@@ -4416,7 +4471,7 @@ function parseAuthoritySourceManifest(sourceManifestJson, sourceManifestDigest) 
   return { ...parsed, kind: "raw_json_archive_cutover" };
 }
 function pathsFor(root, { databaseFileName = "operations.sqlite3", managedDataDirectory = false, allowCutoverPending = false, allowUnpublishedCutover = false, allowFreshBootstrapPending = false } = {}) {
-  if (typeof root !== "string" || !path17.isAbsolute(root) || !existsSync8(root) || !lstatSync2(root).isDirectory() || lstatSync2(root).isSymbolicLink()) fail2("invalid_data_root");
+  if (typeof root !== "string" || !path17.isAbsolute(root) || !existsSync8(root) || !lstatSync3(root).isDirectory() || lstatSync3(root).isSymbolicLink()) fail2("invalid_data_root");
   if (typeof databaseFileName !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u.test(databaseFileName) || databaseFileName === "." || databaseFileName === "..") fail2("invalid_database_file_name");
   const resolved = realpathSync3.native(root);
   if (!managedDataDirectory) {
@@ -4435,7 +4490,7 @@ function pathsFor(root, { databaseFileName = "operations.sqlite3", managedDataDi
   };
   for (const file of [files.db, `${files.db}-wal`, `${files.db}-shm`, files.bootstrapPending, files.cutoverPending, files.cutoverPublished, files.poison, files.intent]) {
     try {
-      const st = lstatSync2(file);
+      const st = lstatSync3(file);
       if (st.isSymbolicLink() || !st.isFile()) fail2("unsafe_root_entry");
     } catch (e) {
       if (e instanceof AdmissionError) throw e;
@@ -4540,7 +4595,7 @@ function createWriterIntentIdentity(probe = processStartEvidence2, {
 }
 function readWriterIntent(file) {
   try {
-    const stat2 = lstatSync2(file);
+    const stat2 = lstatSync3(file);
     if (stat2.isFile() && !stat2.isSymbolicLink() && stat2.size <= 65536) return JSON.parse(readFileSync8(file, "utf8"));
   } catch {
   }
@@ -10597,6 +10652,7 @@ function startPlanNotAvailable(raw, catalog) {
 }
 
 // src/runtime/model-settings.ts
+init_official_host_adapter();
 import { createHash as createHash7, randomUUID as randomUUID2 } from "node:crypto";
 import { mkdir, readFile as readFile2, realpath as realpath3, rm, stat, writeFile } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
@@ -12265,7 +12321,10 @@ ${model.model_id}`));
     let primaryError;
     try {
       const accountPayload = prepareCatalogAccountPayload(
-        buildAccountProviderPayload(config2, void 0, this.#homeDir),
+        await buildLiveAccountProviderPayload(config2, this.#homeDir, controller.signal, {
+          workerModuleUrl: this.#workerModuleUrl,
+          factoryLoader: this.#providerRuntimeAuthFactoryLoader ?? loadOfficialHostProviderRuntimeAuthFactory
+        }),
         catalogPlan
       );
       if (accountPayload) {
@@ -13104,7 +13163,7 @@ function safeError(error2) {
 init_result_contract();
 
 // src/executor/lease.ts
-import { closeSync as closeSync3, existsSync as existsSync7, lstatSync, openSync as openSync3, readdirSync, readFileSync as readFileSync7, renameSync as renameSync2, unlinkSync as unlinkSync2, writeSync } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync7, lstatSync as lstatSync2, openSync as openSync3, readdirSync, readFileSync as readFileSync7, renameSync as renameSync2, unlinkSync as unlinkSync2, writeSync } from "node:fs";
 import path15 from "node:path";
 import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypto";
 var EXECUTOR_LEASE_PROTOCOL_VERSION = 1;
@@ -13176,7 +13235,7 @@ function ensurePlainRoot(root) {
   let current;
   try {
     current = path15.resolve(root);
-    const stat2 = lstatSync(current);
+    const stat2 = lstatSync2(current);
     if (!stat2.isDirectory() || stat2.isSymbolicLink()) throw new Error("not_plain_directory");
   } catch {
     throw new ExecutorLeaseError("EXECUTOR_LEASE_ROOT_UNSAFE", "authority root must be an existing plain directory");
@@ -13186,7 +13245,7 @@ function ensurePlainRoot(root) {
 function readLease(file) {
   let parsed;
   try {
-    const stat2 = lstatSync(file);
+    const stat2 = lstatSync2(file);
     if (!stat2.isFile() || stat2.isSymbolicLink() || stat2.size > LEASE_LIMIT_BYTES) throw new Error("unsafe_lease_file");
     parsed = JSON.parse(readFileSync7(file, "utf8"));
   } catch {
@@ -13353,7 +13412,7 @@ async function acquireExecutorLease(input) {
 // src/store/lifecycle-gate.ts
 init_resolver();
 import { createHash as createHash18, randomUUID as randomUUID5 } from "node:crypto";
-import { closeSync as closeSync5, existsSync as existsSync9, fsyncSync as fsyncSync2, linkSync, lstatSync as lstatSync3, openSync as openSync5, readFileSync as readFileSync9, readdirSync as readdirSync2, realpathSync as realpathSync4, unlinkSync as unlinkSync4, writeFileSync as writeFileSync3 } from "node:fs";
+import { closeSync as closeSync5, existsSync as existsSync9, fsyncSync as fsyncSync2, linkSync, lstatSync as lstatSync4, openSync as openSync5, readFileSync as readFileSync9, readdirSync as readdirSync2, realpathSync as realpathSync4, unlinkSync as unlinkSync4, writeFileSync as writeFileSync3 } from "node:fs";
 import { spawn as spawn5 } from "node:child_process";
 import path18 from "node:path";
 import { homedir as homedir5 } from "node:os";
@@ -14125,7 +14184,7 @@ async function acquireFreshBootstrapLock(root, databaseFileName, timeoutMs, owne
 }
 function assertBootstrapLockPath(lockPath) {
   try {
-    const stat2 = lstatSync3(lockPath);
+    const stat2 = lstatSync4(lockPath);
     if (!stat2.isFile() || stat2.isSymbolicLink()) {
       throw new LifecycleGateError("sqlite_bootstrap_lock_unsafe_entry");
     }
@@ -14464,7 +14523,7 @@ async function ensureFreshSqliteAuthority(root, databaseFileName, modules, proce
       assertFreshBootstrapRootPath(resolvedRoot);
       lock.assertHeld();
       if (existsSync9(markerTempPath)) {
-        const tempStat = lstatSync3(markerTempPath);
+        const tempStat = lstatSync4(markerTempPath);
         if (!tempStat.isFile() || tempStat.isSymbolicLink() || existsSync9(databasePath) && !existsSync9(pendingPath)) {
           throw new LifecycleGateError("sqlite_bootstrap_marker_temp_unexpected");
         }
@@ -14651,7 +14710,7 @@ function assertFreshBootstrapRootEmpty(root, databaseFileName) {
 }
 function assertFreshBootstrapRootPath(root) {
   try {
-    const stat2 = lstatSync3(root);
+    const stat2 = lstatSync4(root);
     const real = realpathSync4.native(root);
     const normalize = (value) => process.platform === "win32" ? path18.win32.normalize(value).replace(/[\\/]+$/u, "").toLocaleLowerCase("en-US") : path18.resolve(value);
     if (!stat2.isDirectory() || stat2.isSymbolicLink() || normalize(real) !== normalize(root)) {
@@ -14664,7 +14723,7 @@ function assertFreshBootstrapRootPath(root) {
 }
 function readFreshBootstrapMarker(file, databaseFileName) {
   try {
-    const stat2 = lstatSync3(file);
+    const stat2 = lstatSync4(file);
     if (!stat2.isFile() || stat2.isSymbolicLink() || stat2.size > 16 * 1024) throw new Error("unsafe_marker");
     const value = JSON.parse(readFileSync9(file, "utf8"));
     const expectedStagePrefix = `${databaseFileName}.bootstrap-`;
@@ -14763,7 +14822,7 @@ function parsePreviousBootstrapLockRecord(encoded, databaseFileName) {
   return record5;
 }
 function syncRegularFile(file) {
-  const stat2 = lstatSync3(file);
+  const stat2 = lstatSync4(file);
   if (!stat2.isFile() || stat2.isSymbolicLink()) throw new LifecycleGateError("sqlite_bootstrap_stage_unsafe");
   const fd = openSync5(file, "r+");
   try {
@@ -14774,7 +14833,7 @@ function syncRegularFile(file) {
 }
 function removeOwnedBootstrapFile(file) {
   try {
-    const stat2 = lstatSync3(file);
+    const stat2 = lstatSync4(file);
     if (!stat2.isFile() || stat2.isSymbolicLink()) throw new LifecycleGateError("sqlite_bootstrap_recovery_unsafe_entry");
     unlinkSync4(file);
   } catch (error2) {

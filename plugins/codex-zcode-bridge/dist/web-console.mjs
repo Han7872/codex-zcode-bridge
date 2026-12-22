@@ -272,19 +272,32 @@ function createPlatformProbe(options = {}) {
 }
 
 // src/runtime/sqlite-install-config.ts
-import { existsSync as existsSync3, lstatSync, mkdirSync, readFileSync as readFileSync3, realpathSync } from "node:fs";
+import { existsSync as existsSync4, lstatSync as lstatSync2, mkdirSync, readFileSync as readFileSync4, realpathSync } from "node:fs";
 import os from "node:os";
 import path7 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/runtime/resolver.ts
-import { accessSync, existsSync as existsSync2, readFileSync as readFileSync2, statSync } from "node:fs";
+import { accessSync, existsSync as existsSync3, readFileSync as readFileSync3, statSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import path6 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/runtime/account-provider.ts
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path2 from "node:path";
+function hasNativeAccountState(personal) {
+  const dir = zcodeV2DataDir(personal);
+  if (!dir) return false;
+  try {
+    return ["credentials.json", "credential-source"].every((name) => {
+      const stat5 = lstatSync(path2.join(dir, name));
+      return stat5.isFile() && stat5.size > 0;
+    });
+  } catch {
+    return false;
+  }
+}
 function zcodeDataBaseDir(personalProviderConfigFile) {
   const dataDir = zcodeV2DataDir(personalProviderConfigFile);
   return dataDir ? path2.dirname(path2.dirname(dataDir)) : null;
@@ -462,7 +475,7 @@ function isRecord(value) {
 }
 
 // src/runtime/paths.ts
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
 import path4 from "node:path";
 function resolveUserHome(env, options = {}) {
   const platform = options.platform ?? process.platform;
@@ -507,8 +520,8 @@ function resolveUserHome(env, options = {}) {
 function discoverZCodeData(env, options = {}) {
   const platform = options.platform ?? process.platform;
   const pathImpl = platform === "win32" ? path4.win32 : path4.posix;
-  const readFile7 = options.readFile ?? ((filePath) => readFileSync(filePath, "utf8"));
-  const fileExists = options.fileExists ?? existsSync;
+  const readFile7 = options.readFile ?? ((filePath) => readFileSync2(filePath, "utf8"));
+  const fileExists = options.fileExists ?? existsSync2;
   const home = resolveUserHome(env, options);
   const settingFile = pathImpl.join(home.userHome, ".zcode", "v2", "setting.json");
   let settingStatus = "ok";
@@ -582,7 +595,7 @@ function isPermissionDeniedCode(error2) {
 function discoverZCodeInstall(env, options = {}) {
   const platform = options.platform ?? process.platform;
   const pathImpl = platform === "win32" ? path4.win32 : path4.posix;
-  const fileExists = options.fileExists ?? existsSync;
+  const fileExists = options.fileExists ?? existsSync2;
   const requireBuiltin = options.requireBuiltin ?? true;
   const roots = [];
   const explicit = env["ZCODE_WINDOWS_APP_INSTALL_DIR"]?.trim();
@@ -815,7 +828,7 @@ function loadPersistedRuntimeEnvironment(source, homeDir = homedir2(), host = co
     seenPaths.add(identity);
     try {
       if (statSync(normalized).size > 64 * 1024) throw new Error("runtime settings exceed 64 KB");
-      const candidate = JSON.parse(readFileSync2(normalized, "utf8"));
+      const candidate = JSON.parse(readFileSync3(normalized, "utf8"));
       if (isPlainObject(candidate)) {
         parsed = candidate;
         break;
@@ -936,7 +949,7 @@ var NodeRuntimeResolver = class {
           data.configuredDataBaseDir,
           data.userHome
         ].filter((base) => Boolean(base)).filter((base, index, values) => values.indexOf(base) === index).map((base) => path6.join(base, ".zcode", "v2", "provider_config.json"));
-        const existing = candidates.filter((candidate) => existsSync2(candidate));
+        const existing = candidates.filter((candidate) => existsSync3(candidate));
         if (existing.length === 0) {
           throw new BridgeError(
             "provider_config_missing",
@@ -1022,11 +1035,7 @@ var NodeRuntimeResolver = class {
     this.#validateBuiltinConfig(selection.path);
     return selection.path;
   }
-  /**
-   * Structure validation only. The verified differential signal for the
-   * CLI-created stub is an empty providerRules map (see docs/ZCODE_RUNTIME.md);
-   * rejecting it implements "never silently select a known stub".
-   */
+  // An empty personal collection is valid only alongside native login state.
   #validatePersonalConfig(filePath) {
     const parsed = this.#readJsonConfig(filePath, "personal provider config");
     const config2 = parsed["config"];
@@ -1039,6 +1048,7 @@ var NodeRuntimeResolver = class {
     const providerConfigRules = config2["providerConfigRules"];
     const rules = isPlainObject(providerConfigRules) ? providerConfigRules["providerRules"] : void 0;
     if (!isNonEmptyCollection(rules)) {
+      if ((Array.isArray(rules) || isPlainObject(rules)) && hasNativeAccountState(filePath)) return;
       throw new BridgeError(
         "provider_config_invalid",
         `Personal provider config contains no provider rules (this matches the known CLI-created stub shape): ${filePath}`
@@ -1060,7 +1070,7 @@ var NodeRuntimeResolver = class {
     }
     let text;
     try {
-      text = readFileSync2(filePath, "utf8");
+      text = readFileSync3(filePath, "utf8");
     } catch (error2) {
       throw new BridgeError(
         "provider_config_invalid",
@@ -1112,7 +1122,7 @@ function samePath(left, right) {
 }
 function isReadableFile(filePath) {
   try {
-    if (!existsSync2(filePath) || !statSync(filePath).isFile()) return false;
+    if (!existsSync3(filePath) || !statSync(filePath).isFile()) return false;
     accessSync(filePath);
     return true;
   } catch {
@@ -1122,7 +1132,7 @@ function isReadableFile(filePath) {
 function findPackageRoot(startDir) {
   let current = startDir ?? path6.dirname(fileURLToPath(import.meta.url));
   for (let depth = 0; depth < 10; depth++) {
-    if (existsSync2(path6.join(current, "package.json")) || existsSync2(path6.join(current, "plugin.json")) && existsSync2(path6.join(current, "dist")) && existsSync2(path6.join(current, "worker"))) {
+    if (existsSync3(path6.join(current, "package.json")) || existsSync3(path6.join(current, "plugin.json")) && existsSync3(path6.join(current, "dist")) && existsSync3(path6.join(current, "worker"))) {
       return current;
     }
     const parent = path6.dirname(current);
@@ -1162,10 +1172,10 @@ function loadInstallAuthoritySelection(host) {
   validateHostProfile(host);
   const configPath = path7.join(host.settingsDirectory, CONFIG_FILE);
   try {
-    const stat5 = lstatSync(configPath);
+    const stat5 = lstatSync2(configPath);
     if (!stat5.isFile() || stat5.isSymbolicLink()) throw new SqliteInstallConfigurationError("authority_config_not_regular_file");
     if (stat5.size > CONFIG_LIMIT) throw new SqliteInstallConfigurationError("authority_config_too_large");
-    const parsed = JSON.parse(readFileSync3(configPath, "utf8"));
+    const parsed = JSON.parse(readFileSync4(configPath, "utf8"));
     if (!isRecord3(parsed)) throw new SqliteInstallConfigurationError("authority_config_invalid_shape");
     const keys = Object.keys(parsed).sort().join("|");
     if (parsed.schema_version !== 1) throw new SqliteInstallConfigurationError("authority_config_version_unsupported");
@@ -1193,7 +1203,7 @@ function sqliteInstallationRoot(env) {
   const pluginEntry = entry === "wait-task.mjs" || entry === "bridge.mjs" && env["ZCODE_BRIDGE_PLUGIN_MODE"] === "1";
   if (pluginEntry && path7.basename(dist) === "dist") {
     const pluginRoot = path7.dirname(dist);
-    if (!existsSync3(path7.join(pluginRoot, ".codex-plugin", "plugin.json")) || !existsSync3(path7.join(pluginRoot, "launch-node24.mjs"))) {
+    if (!existsSync4(path7.join(pluginRoot, ".codex-plugin", "plugin.json")) || !existsSync4(path7.join(pluginRoot, "launch-node24.mjs"))) {
       throw new SqliteInstallConfigurationError("sqlite_plugin_layout_invalid");
     }
     return pluginRoot;
@@ -7835,7 +7845,7 @@ var RemoteTaskManager = class {
 
 // src/web/cost-lab-integration.ts
 import { createHash as createHash10 } from "node:crypto";
-import { existsSync as existsSync6 } from "node:fs";
+import { existsSync as existsSync7 } from "node:fs";
 import path20 from "node:path";
 import { fileURLToPath as fileURLToPath8 } from "node:url";
 
@@ -9054,7 +9064,7 @@ import { access as access2, stat as stat2 } from "node:fs/promises";
 import path14 from "node:path";
 
 // tools/cost-lab/path-discovery.mjs
-import { existsSync as existsSync4, readFileSync as readFileSync4 } from "node:fs";
+import { existsSync as existsSync5, readFileSync as readFileSync5 } from "node:fs";
 import path11 from "node:path";
 var USER_HOME_SOURCES = Object.freeze(["HOME", "USERPROFILE", "FALLBACK"]);
 var SETTING_FILE_STATUSES = Object.freeze([
@@ -9136,8 +9146,8 @@ function discoverZCodeData2({
   env = process.env,
   platform = process.platform,
   fallbackHomeDir = null,
-  fileExists = existsSync4,
-  readFile: readFile7 = (filePath) => readFileSync4(filePath, "utf8")
+  fileExists = existsSync5,
+  readFile: readFile7 = (filePath) => readFileSync5(filePath, "utf8")
 } = {}) {
   const pathImpl = platform === "win32" ? path11.win32 : path11.posix;
   const home = resolveUserHome2({ env, platform, fallbackHomeDir });
@@ -9286,13 +9296,13 @@ async function inspectOfficialRuntimeAssets({ env, platform, arch } = {}) {
 
 // tools/cost-lab/vendor-loader.mjs
 import { createHash as createHash7 } from "node:crypto";
-import { existsSync as existsSync5 } from "node:fs";
+import { existsSync as existsSync6 } from "node:fs";
 import { readFile as readFile2, stat } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import path13 from "node:path";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL2 } from "node:url";
 var SCRIPT_ROOT = path13.dirname(fileURLToPath4(import.meta.url));
-var BUNDLED_VENDOR_ROOT = path13.basename(SCRIPT_ROOT) === "dist" && existsSync5(path13.join(SCRIPT_ROOT, "vendor", "official-billing-runtime.mjs"));
+var BUNDLED_VENDOR_ROOT = path13.basename(SCRIPT_ROOT) === "dist" && existsSync6(path13.join(SCRIPT_ROOT, "vendor", "official-billing-runtime.mjs"));
 var PROJECT_ROOT = BUNDLED_VENDOR_ROOT ? path13.resolve(SCRIPT_ROOT, "..") : path13.resolve(SCRIPT_ROOT, "..", "..");
 var OFFICIAL_RUNTIME_PATH = path13.join(
   SCRIPT_ROOT,
@@ -12608,7 +12618,7 @@ function resolveConsoleProjectRoot(moduleUrl) {
 }
 function consoleLayout(moduleUrl) {
   const moduleDirectory = path20.dirname(fileURLToPath8(moduleUrl));
-  const bundleRoot = path20.basename(moduleDirectory) === "dist" && existsSync6(path20.join(path20.dirname(moduleDirectory), "worker", "worker-main.mjs")) ? path20.dirname(moduleDirectory) : null;
+  const bundleRoot = path20.basename(moduleDirectory) === "dist" && existsSync7(path20.join(path20.dirname(moduleDirectory), "worker", "worker-main.mjs")) ? path20.dirname(moduleDirectory) : null;
   if (bundleRoot) {
     return {
       costLabProjectRoot: bundleRoot,
@@ -12641,7 +12651,7 @@ function consoleLayout(moduleUrl) {
 function findRepositoryRoot(start) {
   let current = path20.resolve(start);
   for (; ; ) {
-    if (existsSync6(path20.join(current, "plugins", "codex-zcode-bridge", "worker", "worker-main.mjs"))) {
+    if (existsSync7(path20.join(current, "plugins", "codex-zcode-bridge", "worker", "worker-main.mjs"))) {
       return current;
     }
     const parent = path20.dirname(current);
@@ -12702,7 +12712,7 @@ async function inspectInstalledRuntime(input = {}) {
 
 // src/web/runtime-compatibility.ts
 import { createHash as createHash11, randomUUID as randomUUID7 } from "node:crypto";
-import { existsSync as existsSync7, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync5, renameSync, writeFileSync } from "node:fs";
+import { existsSync as existsSync8, lstatSync as lstatSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync6, renameSync, writeFileSync } from "node:fs";
 import path21 from "node:path";
 var STORE_SCHEMA_VERSION = 1;
 var EVIDENCE_SCHEMA_VERSION = 1;
@@ -12899,15 +12909,15 @@ var RuntimeCompatibilityService = class {
     return next;
   }
   #readStore() {
-    if (!existsSync7(this.#historyPath)) {
+    if (!existsSync8(this.#historyPath)) {
       return { schema_version: STORE_SCHEMA_VERSION, updated_at: this.#now().toISOString(), records: [] };
     }
     try {
-      const metadata = lstatSync2(this.#historyPath);
+      const metadata = lstatSync3(this.#historyPath);
       if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 4 * 1024 * 1024) {
         throw new Error("unsafe_store");
       }
-      const parsed = JSON.parse(readFileSync5(this.#historyPath, "utf8"));
+      const parsed = JSON.parse(readFileSync6(this.#historyPath, "utf8"));
       if (parsed.schema_version !== STORE_SCHEMA_VERSION || !Array.isArray(parsed.records)) {
         throw new Error("schema_invalid");
       }
@@ -12928,7 +12938,7 @@ var RuntimeCompatibilityService = class {
   }
   #writeStore(store) {
     const parent = path21.dirname(this.#historyPath);
-    if (!existsSync7(parent)) mkdirSync2(parent, { recursive: true });
+    if (!existsSync8(parent)) mkdirSync2(parent, { recursive: true });
     const temporary = `${this.#historyPath}.new-${this.#createId()}`;
     writeFileSync(temporary, `${JSON.stringify(store, null, 2)}
 `, { encoding: "utf8", flag: "wx" });
@@ -13182,7 +13192,7 @@ async function atomicRename(source, target) {
 }
 
 // src/store/process-lock.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync3, readFileSync as readFileSync6, renameSync as renameSync2, rmdirSync, statSync as statSync2, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync9, mkdirSync as mkdirSync3, readFileSync as readFileSync7, renameSync as renameSync2, rmdirSync, statSync as statSync2, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID as randomUUID8 } from "node:crypto";
 import path22 from "node:path";
@@ -13202,7 +13212,7 @@ function processStartEvidence(pid) {
   try {
     if (process.platform === "linux") {
       try {
-        const stat5 = readFileSync6(`/proc/${pid}/stat`, "utf8");
+        const stat5 = readFileSync7(`/proc/${pid}/stat`, "utf8");
         const fingerprint = stat5.slice(stat5.lastIndexOf(")") + 2).split(" ")[19]?.trim();
         evidence = fingerprint ? { state: "live", fingerprint } : { state: "unknown" };
       } catch (error2) {
@@ -13307,7 +13317,7 @@ async function withProcessLock(directory, operation, timeoutMs = 3e4) {
 }
 function describeLockOwner(directory) {
   try {
-    const owner = JSON.parse(readFileSync6(path22.join(directory, "owner.json"), "utf8"));
+    const owner = JSON.parse(readFileSync7(path22.join(directory, "owner.json"), "utf8"));
     if (!Number.isSafeInteger(owner.pid)) return null;
     return `pid ${String(owner.pid)}${owner.started_at ? `, started ${owner.started_at}` : ""}`;
   } catch {
@@ -13319,7 +13329,7 @@ function tryAcquireProcessLock(directory) {
 }
 function tryAcquireProcessLockWithRetry(directory, deadline) {
   const token = randomUUID8();
-  if (existsSync8(directory)) return acquireExistingLock(directory);
+  if (existsSync9(directory)) return acquireExistingLock(directory);
   const staging = `${directory}.${process.pid}.${token}.pending`;
   const ownerRecord = {
     pid: process.pid,
@@ -13336,7 +13346,7 @@ function tryAcquireProcessLockWithRetry(directory, deadline) {
       removeStagedLock(staging);
       const code = error2.code;
       if (!isTransientLockFsError(error2)) throw error2;
-      if (DESTINATION_PRESENT_CONTENTION_CODES.has(code ?? "") || existsSync8(directory)) {
+      if (DESTINATION_PRESENT_CONTENTION_CODES.has(code ?? "") || existsSync9(directory)) {
         return acquireExistingLock(directory);
       }
       if (Date.now() < deadline) {
@@ -13350,7 +13360,7 @@ function tryAcquireProcessLockWithRetry(directory, deadline) {
     throw error2;
   }
   return () => {
-    const owner = JSON.parse(readFileSync6(path22.join(directory, "owner.json"), "utf8"));
+    const owner = JSON.parse(readFileSync7(path22.join(directory, "owner.json"), "utf8"));
     if (owner.token !== token) throw new Error("process lock ownership changed");
     const retired = `${directory}.${token}.retired`;
     renameWithTransientRetry(directory, retired);
@@ -13372,7 +13382,7 @@ function renameWithTransientRetry(source, target) {
 function acquireExistingLock(directory) {
   let owner;
   try {
-    owner = parseLockOwner(readFileSync6(path22.join(directory, "owner.json"), "utf8"));
+    owner = parseLockOwner(readFileSync7(path22.join(directory, "owner.json"), "utf8"));
   } catch {
     try {
       if (Date.now() - statSync2(directory).mtimeMs > 3e4) throw new Error(`unreadable lock owner: ${directory}`);
@@ -13431,7 +13441,7 @@ function reclaimDeadOwner(directory) {
   }
   let outcome;
   try {
-    const owner = parseLockOwner(readFileSync6(path22.join(directory, "owner.json"), "utf8"));
+    const owner = parseLockOwner(readFileSync7(path22.join(directory, "owner.json"), "utf8"));
     if (!owner) {
       outcome = { kind: "busy" };
     } else {
@@ -13542,7 +13552,7 @@ async function readRuntimeConfig(settingsDirectory) {
 }
 
 // src/web/console-ui.ts
-import { existsSync as existsSync9, readFileSync as readFileSync7 } from "node:fs";
+import { existsSync as existsSync10, readFileSync as readFileSync8 } from "node:fs";
 import path24 from "node:path";
 import { fileURLToPath as fileURLToPath9 } from "node:url";
 
@@ -14845,13 +14855,13 @@ document.addEventListener("DOMContentLoaded",function(){void bootstrap();});
 function resolveBrandIconPath(moduleUrl) {
   const moduleDirectory = path24.dirname(fileURLToPath9(moduleUrl));
   const candidates = [];
-  if (path24.basename(moduleDirectory) === "dist" && existsSync9(path24.join(path24.dirname(moduleDirectory), "worker", "worker-main.mjs"))) {
+  if (path24.basename(moduleDirectory) === "dist" && existsSync10(path24.join(path24.dirname(moduleDirectory), "worker", "worker-main.mjs"))) {
     candidates.push(path24.join(path24.dirname(moduleDirectory), "assets", "icon.png"));
   }
   let current = moduleDirectory;
   for (; ; ) {
     const pluginRoot = path24.join(current, "plugins", "codex-zcode-bridge");
-    if (existsSync9(path24.join(pluginRoot, "worker", "worker-main.mjs"))) {
+    if (existsSync10(path24.join(pluginRoot, "worker", "worker-main.mjs"))) {
       candidates.push(path24.join(pluginRoot, "assets", "icon.png"));
       break;
     }
@@ -14860,12 +14870,12 @@ function resolveBrandIconPath(moduleUrl) {
     current = parent;
   }
   for (const candidate of candidates) {
-    if (existsSync9(candidate)) return candidate;
+    if (existsSync10(candidate)) return candidate;
   }
   throw new Error("brand_icon_unavailable");
 }
 var brandIconPath = resolveBrandIconPath(import.meta.url);
-var BRAND_ICON_DATA_URI = `data:image/png;base64,${readFileSync7(brandIconPath).toString("base64")}`;
+var BRAND_ICON_DATA_URI = `data:image/png;base64,${readFileSync8(brandIconPath).toString("base64")}`;
 var OPERATIONS_CONSOLE_HTML = renderTaskConsoleHtml(BRAND_ICON_DATA_URI);
 
 // src/web/server.ts
@@ -15459,10 +15469,10 @@ function parseEventsQuery(query, taskId) {
 import { createHash as createHash12 } from "node:crypto";
 import {
   closeSync as closeSync3,
-  existsSync as existsSync10,
-  lstatSync as lstatSync3,
+  existsSync as existsSync11,
+  lstatSync as lstatSync4,
   openSync as openSync3,
-  readFileSync as readFileSync8,
+  readFileSync as readFileSync9,
   unlinkSync as unlinkSync2,
   writeSync
 } from "node:fs";
@@ -15496,7 +15506,7 @@ function discoveryRoot(dataRoot) {
   let root;
   try {
     root = path25.resolve(dataRoot);
-    const stat5 = lstatSync3(root);
+    const stat5 = lstatSync4(root);
     if (!stat5.isDirectory() || stat5.isSymbolicLink()) throw new Error("not_plain_directory");
   } catch {
     throw new TaskConsoleDiscoveryError("WEB_CONSOLE_ROOT_UNSAFE");
@@ -15552,13 +15562,13 @@ function parseRecord(value) {
 }
 function readTaskConsoleDiscovery(dataRoot) {
   const file = taskConsoleDiscoveryPath(dataRoot);
-  if (!existsSync10(file)) return null;
+  if (!existsSync11(file)) return null;
   try {
-    const stat5 = lstatSync3(file);
+    const stat5 = lstatSync4(file);
     if (!stat5.isFile() || stat5.isSymbolicLink() || stat5.size > DISCOVERY_LIMIT_BYTES) {
       throw new TaskConsoleDiscoveryError("WEB_CONSOLE_DISCOVERY_INVALID");
     }
-    const record3 = parseRecord(readFileSync8(file, "utf8"));
+    const record3 = parseRecord(readFileSync9(file, "utf8"));
     if (record3.authority_root_digest !== authorityRootDigest(dataRoot)) {
       throw new TaskConsoleDiscoveryError("WEB_CONSOLE_DISCOVERY_INVALID");
     }

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { ZCodeRuntimeConfig } from "../interfaces.js";
 import type { OfficialProviderRuntimeCapability } from "./official-app-server-runtime.js";
@@ -8,7 +8,7 @@ type JsonRecord = Record<string, unknown>;
 
 interface ProviderRule {
   providerId?: string;
-  config?: { access?: { type?: string; mode?: string; accountType?: string } };
+  config?: { builtinModelIds?: unknown; access?: { type?: string; mode?: string; accountType?: string } };
 }
 
 type AccountPlanKind =
@@ -96,6 +96,80 @@ export function buildAccountProviderPayload(
     providers,
     states,
   };
+}
+
+/** Presence is a discovery hint only. Never read the Desktop secret store. */
+export function hasNativeAccountState(personal: string): boolean {
+  const dir = zcodeV2DataDir(personal);
+  if (!dir) return false;
+  try {
+    return ["credentials.json", "credential-source"].every(name => {
+      const stat = lstatSync(path.join(dir, name));
+      return stat.isFile() && stat.size > 0;
+    });
+  } catch { return false; }
+}
+
+/** Only the active Desktop family and its selected individual plan may be probed. */
+function nativeCodingPlan(config: ZCodeRuntimeConfig, homeDir: string, requested?: string) {
+  if (!hasNativeAccountState(config.providerPersonalConfigFile)) return null;
+  const settings = readJson(accountSettingFile(homeDir));
+  const family = settings?.providerFamilyDomain;
+  if (family !== "bigmodel" && family !== "zai") return null;
+  const selection = asRecord(asRecord(settings?.providerFamilyConnectionSelections)[family]);
+  if (selection.kind !== "individual-coding-plan") return null;
+  const providerId = "account:" + family + "-individual-coding-plan";
+  if (requested && requested !== providerId) return null;
+  const rule = readProviderRules(readJson(config.providerBuiltinConfigFile))
+    .find(item => isRecord(item) && item.providerId === providerId) as ProviderRule | undefined;
+  const access = rule?.config?.access;
+  const models = rule?.config?.builtinModelIds;
+  if (access?.type !== "zhipu-account" || access.accountType !== family
+    || access.mode !== selection.kind || !Array.isArray(models)) return null;
+  const modelId = models.find(isNonEmptyString);
+  return modelId ? { providerId, modelId, access, family } : null;
+}
+
+/** Probe through the shipped OAuth service. Only the verdict enters the overlay. */
+export async function buildLiveAccountProviderPayload(
+  config: ZCodeRuntimeConfig, homeDir: string, signal: AbortSignal,
+  options: {
+    taskProviderId?: string | undefined;
+    verifiedSelection?: VerifiedAccountProviderSelection | undefined;
+    workerModuleUrl?: string | URL | undefined;
+    factoryLoader: typeof import("../adapters/official-host-adapter.js").loadOfficialHostProviderRuntimeAuthFactory;
+  },
+): Promise<AccountProviderPayload | null> {
+  const payload = buildAccountProviderPayload(config, options.verifiedSelection, homeDir, options.taskProviderId);
+  if (!payload || options.verifiedSelection) return payload;
+  const plan = nativeCodingPlan(config, homeDir, options.taskProviderId);
+  if (!plan) return payload;
+  const { providerId, family, modelId, access } = plan;
+  const provider = payload.providers[providerId];
+  const state = payload.states[providerId];
+  const dataBaseDir = zcodeDataBaseDir(config.providerPersonalConfigFile);
+  if (!provider || !state || !dataBaseDir) return payload;
+  const factory = await options.factoryLoader(options.workerModuleUrl);
+  const service = factory({
+    dataBaseDir,
+    resolveCurrentAccountAccess: async candidate =>
+      candidate.type === access.type && candidate.accountType === family && candidate.mode === access.mode
+        && nativeCodingPlan(config, homeDir, providerId)?.modelId === modelId
+        ? { type: access.type, family, planKind: access.mode } : null,
+  });
+  signal.throwIfAborted();
+  const result = await service.resolveProviderRuntimeRequest({
+    providerId, accountAccess: access, modelSelection: { providerId, modelId }, reason: "usage",
+  }, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
+  signal.throwIfAborted();
+  const entitled = result.headersApplied === true && isRecord(result.requestAuth)
+    && isNonEmptyString(result.requestAuth.apiKey)
+    && nativeCodingPlan(config, homeDir, providerId)?.modelId === modelId;
+  provider.access.entitled = entitled;
+  state.entitled = entitled;
+  state.availability = entitled ? "available" : "unavailable";
+  payload.revision = accountProviderRevision(payload.basedOnZCodeBuiltinRevision, payload.providers, payload.states);
+  return payload;
 }
 
 /** Official account settings live under the user's original .zcode directory. */

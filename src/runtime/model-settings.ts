@@ -1,10 +1,11 @@
+import { loadOfficialHostProviderRuntimeAuthFactory } from "../adapters/official-host-adapter.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createMinimalOsEnv } from "./child-env.js";
 import { buildZCodeAppServerLaunch } from "./desktop-host-launch.js";
-import { buildAccountProviderPayload, zcodeDataBaseDir } from "./account-provider.js";
+import { buildLiveAccountProviderPayload, buildAccountProviderPayload, zcodeDataBaseDir } from "./account-provider.js";
 import { BridgeError } from "./errors.js";
 import { forwardOfficialEndpointEnv } from "./official-builtin-registry.js";
 import { startPlanAliasCatalogEntries, type RoutingCatalogPlan } from "./model-routing.js";
@@ -235,7 +236,10 @@ export class ZCodeModelSettings {
     let primaryError: unknown;
     try {
       const accountPayload = prepareCatalogAccountPayload(
-        buildAccountProviderPayload(config, undefined, this.#homeDir),
+        await buildLiveAccountProviderPayload(config, this.#homeDir, controller.signal, {
+          workerModuleUrl: this.#workerModuleUrl,
+          factoryLoader: this.#providerRuntimeAuthFactoryLoader ?? loadOfficialHostProviderRuntimeAuthFactory,
+        }),
         catalogPlan,
       );
       if (accountPayload) {

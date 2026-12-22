@@ -14,7 +14,7 @@ import { accessSync, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { zcodeDataBaseDir } from "./account-provider.js";
+import { hasNativeAccountState, zcodeDataBaseDir } from "./account-provider.js";
 import { BridgeError } from "./errors.js";
 import {
   isOfficialBuiltinRegistryPin,
@@ -329,11 +329,7 @@ export class NodeRuntimeResolver implements RuntimeResolver {
     return selection.path;
   }
 
-  /**
-   * Structure validation only. The verified differential signal for the
-   * CLI-created stub is an empty providerRules map (see docs/ZCODE_RUNTIME.md);
-   * rejecting it implements "never silently select a known stub".
-   */
+  // An empty personal collection is valid only alongside native login state.
   #validatePersonalConfig(filePath: string): void {
     const parsed = this.#readJsonConfig(filePath, "personal provider config");
     const config = parsed["config"];
@@ -348,6 +344,8 @@ export class NodeRuntimeResolver implements RuntimeResolver {
       ? providerConfigRules["providerRules"]
       : undefined;
     if (!isNonEmptyCollection(rules)) {
+      // Metadata only. The installed AppServer must authenticate the account.
+      if ((Array.isArray(rules) || isPlainObject(rules)) && hasNativeAccountState(filePath)) return;
       throw new BridgeError(
         "provider_config_invalid",
         `Personal provider config contains no provider rules (this matches the known CLI-created stub shape): ${filePath}`,

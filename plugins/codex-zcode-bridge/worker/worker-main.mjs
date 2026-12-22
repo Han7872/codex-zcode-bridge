@@ -238,7 +238,7 @@ var init_host_profile = __esm({
 
 // src/runtime/account-provider.ts
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync, readFileSync as readFileSync2 } from "node:fs";
+import { existsSync, lstatSync, readFileSync as readFileSync2 } from "node:fs";
 import path3 from "node:path";
 function buildAccountProviderPayload(config2, verifiedSelection, homeDir, taskProviderId) {
   const source = readAccountProviderSource(config2, verifiedSelection, homeDir, taskProviderId);
@@ -261,6 +261,64 @@ function buildAccountProviderPayload(config2, verifiedSelection, homeDir, taskPr
     providers,
     states
   };
+}
+function hasNativeAccountState(personal) {
+  const dir = zcodeV2DataDir(personal);
+  if (!dir) return false;
+  try {
+    return ["credentials.json", "credential-source"].every((name) => {
+      const stat = lstatSync(path3.join(dir, name));
+      return stat.isFile() && stat.size > 0;
+    });
+  } catch {
+    return false;
+  }
+}
+function nativeCodingPlan(config2, homeDir, requested) {
+  if (!hasNativeAccountState(config2.providerPersonalConfigFile)) return null;
+  const settings = readJson(accountSettingFile(homeDir));
+  const family = settings?.providerFamilyDomain;
+  if (family !== "bigmodel" && family !== "zai") return null;
+  const selection = asRecord(asRecord(settings?.providerFamilyConnectionSelections)[family]);
+  if (selection.kind !== "individual-coding-plan") return null;
+  const providerId = "account:" + family + "-individual-coding-plan";
+  if (requested && requested !== providerId) return null;
+  const rule = readProviderRules(readJson(config2.providerBuiltinConfigFile)).find((item) => isRecord2(item) && item.providerId === providerId);
+  const access = rule?.config?.access;
+  const models = rule?.config?.builtinModelIds;
+  if (access?.type !== "zhipu-account" || access.accountType !== family || access.mode !== selection.kind || !Array.isArray(models)) return null;
+  const modelId = models.find(isNonEmptyString);
+  return modelId ? { providerId, modelId, access, family } : null;
+}
+async function buildLiveAccountProviderPayload(config2, homeDir, signal, options) {
+  const payload = buildAccountProviderPayload(config2, options.verifiedSelection, homeDir, options.taskProviderId);
+  if (!payload || options.verifiedSelection) return payload;
+  const plan = nativeCodingPlan(config2, homeDir, options.taskProviderId);
+  if (!plan) return payload;
+  const { providerId, family, modelId, access } = plan;
+  const provider = payload.providers[providerId];
+  const state = payload.states[providerId];
+  const dataBaseDir = zcodeDataBaseDir(config2.providerPersonalConfigFile);
+  if (!provider || !state || !dataBaseDir) return payload;
+  const factory = await options.factoryLoader(options.workerModuleUrl);
+  const service = factory({
+    dataBaseDir,
+    resolveCurrentAccountAccess: async (candidate) => candidate.type === access.type && candidate.accountType === family && candidate.mode === access.mode && nativeCodingPlan(config2, homeDir, providerId)?.modelId === modelId ? { type: access.type, family, planKind: access.mode } : null
+  });
+  signal.throwIfAborted();
+  const result = await service.resolveProviderRuntimeRequest({
+    providerId,
+    accountAccess: access,
+    modelSelection: { providerId, modelId },
+    reason: "usage"
+  }, { signal: AbortSignal.any([signal, AbortSignal.timeout(15e3)]) });
+  signal.throwIfAborted();
+  const entitled = result.headersApplied === true && isRecord2(result.requestAuth) && isNonEmptyString(result.requestAuth.apiKey) && nativeCodingPlan(config2, homeDir, providerId)?.modelId === modelId;
+  provider.access.entitled = entitled;
+  state.entitled = entitled;
+  state.availability = entitled ? "available" : "unavailable";
+  payload.revision = accountProviderRevision(payload.basedOnZCodeBuiltinRevision, payload.providers, payload.states);
+  return payload;
 }
 function accountSettingFile(homeDir) {
   return path3.join(homeDir, ".zcode", "v2", "setting.json");
@@ -1391,11 +1449,7 @@ var init_resolver = __esm({
         this.#validateBuiltinConfig(selection.path);
         return selection.path;
       }
-      /**
-       * Structure validation only. The verified differential signal for the
-       * CLI-created stub is an empty providerRules map (see docs/ZCODE_RUNTIME.md);
-       * rejecting it implements "never silently select a known stub".
-       */
+      // An empty personal collection is valid only alongside native login state.
       #validatePersonalConfig(filePath) {
         const parsed = this.#readJsonConfig(filePath, "personal provider config");
         const config2 = parsed["config"];
@@ -1408,6 +1462,7 @@ var init_resolver = __esm({
         const providerConfigRules = config2["providerConfigRules"];
         const rules = isPlainObject(providerConfigRules) ? providerConfigRules["providerRules"] : void 0;
         if (!isNonEmptyCollection(rules)) {
+          if ((Array.isArray(rules) || isPlainObject(rules)) && hasNativeAccountState(filePath)) return;
           throw new BridgeError(
             "provider_config_invalid",
             `Personal provider config contains no provider rules (this matches the known CLI-created stub shape): ${filePath}`
@@ -27570,6 +27625,7 @@ var FACTS_CANDIDATE, PROVIDER_RETRY_LIMIT, MAX_PROVIDER_RETRY_AFTER_MS, RPC_TIME
 var init_zcode_app_server_adapter = __esm({
   "src/adapters/zcode-app-server-adapter.ts"() {
     "use strict";
+    init_official_host_adapter();
     init_agent_report();
     init_rpc_diagnostics();
     init_task_prompt();
@@ -27849,12 +27905,11 @@ var init_zcode_app_server_adapter = __esm({
           const startPlanSelected = taskProviderId === BIGMODEL_START_PLAN_PROVIDER_ID && exactStartPlanRegistryValid;
           let accountProviderPayload;
           try {
-            accountProviderPayload = buildAccountProviderPayload(
-              config2,
-              startPlanSelected ? { providerId: BIGMODEL_START_PLAN_PROVIDER_ID, modelId: task.model.model_id } : void 0,
-              this.#homeDir,
-              taskProviderId
-            );
+            accountProviderPayload = await buildLiveAccountProviderPayload(config2, this.#homeDir, entry.abort.signal, {
+              taskProviderId,
+              factoryLoader: loadOfficialHostProviderRuntimeAuthFactory,
+              verifiedSelection: startPlanSelected ? { providerId: BIGMODEL_START_PLAN_PROVIDER_ID, modelId: task.model.model_id } : void 0
+            });
           } catch (error62) {
             if (startPlanSelected) {
               return this.#startPlanReadinessFailure(entry, error62 instanceof Error && error62.message === "start_plan_model_not_registered" ? "The requested Start Plan model is not present in the official provider registry." : "Start Plan provider snapshot could not be prepared.");

@@ -104,7 +104,15 @@ const object = value !== null && typeof value === 'object' && !Array.isArray(val
 const config = object && value.config && typeof value.config === 'object' && !Array.isArray(value.config);
 const rules = config && value.config.providerConfigRules && value.config.providerConfigRules.providerRules;
 const count = Array.isArray(rules) ? rules.length : (rules && typeof rules === 'object' ? Object.keys(rules).length : 0);
-process.stdout.write(JSON.stringify({ isObject: object, configObject: !!config, providerRuleCount: count }));
+const path = require('node:path');
+const personal = path.resolve(process.argv[1]);
+const nativeAccount = !!rules && typeof rules === 'object' && count === 0 &&
+  personal.toLowerCase().endsWith(path.sep + path.join('.zcode', 'v2', 'provider_config.json')) &&
+  ['credentials.json', 'credential-source'].every(name => {
+    const stat = fs.lstatSync(path.join(path.dirname(personal), name), {throwIfNoEntry: false});
+    return stat?.isFile() && stat.size > 0;
+  });
+process.stdout.write(JSON.stringify({ isObject: object, configObject: !!config, providerRuleCount: count, nativeAccount }));
 '@
     $summaryJson = & $nodeExecutable -e $validator $Path 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $summaryJson) { throw "$Label could not be parsed as JSON: $Path" }
@@ -119,7 +127,7 @@ function Test-ProviderConfig {
     $json = Read-JsonObject -Path $Path -Label "$Kind provider config"
     if (-not $json.configObject) { throw "$Kind provider config has no config object: $Path" }
     if ($Kind -eq "Personal") {
-        if ($json.providerRuleCount -lt 1) { throw "Personal provider config contains no provider rules (it may be a CLI-created stub): $Path" }
+        if ($json.providerRuleCount -lt 1 -and -not $json.nativeAccount) { throw "Personal provider config contains no provider rules (it may be a CLI-created stub): $Path" }
     }
 }
 

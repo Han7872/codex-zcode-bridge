@@ -1,9 +1,9 @@
 # ZCode 运行配置边界
 
 > Status: AUTHORITATIVE
-> Last updated: 2026-11-27（Stable 2.0.0 结项清理）
-> Last verified: 2026-11-27，核对 Stable 2.0.0 的运行期 Registry 路径选择与回退、AppServer env/Account Overlay 同源、Endpoint 环境转发、`configure-runtime.ps1` 静态路径清除、Typecheck、Build、Plugin Validation 与现有定向测试；未执行新的真实模型任务。
-> Verified against: `dfee062e7c30261763f642106d9ae18b48ce1ae0`（`codex-zcode-bridge-v2.0.0`）
+> Last updated: 2026-12-22（官方个人 Coding Plan 登录适配）
+> Last verified: 2026-12-22，Windows 上核对 ZCode Desktop 4.2.1 的个人 Coding Plan 模型目录、GLM-5.3-Flash 派发及释放。未验证其他套餐的真实调用。
+> Verified against: `653f4fef26d0d18ecc64fd7678f5e5de0ba81fe2` 加本分支官方账号适配。
 
 当前生产路径是 `node <installed-runtime>/resources/glm/zcode.cjs app-server --stdio --surface desktop`，不是历史 CLI `--prompt --json`。任务 Adapter 与模型目录探测共用 `createInstalledOfficialHostSessionFactory` 的同一启动合同；安装版兼容性由 `OfficialAppServerRuntimeResolver` 检查，配置项与用户设置方法见仓库 README。
 
@@ -83,7 +83,9 @@ AppServer 子进程环境、Account Overlay 与模型目录使用同一个已解
 
 Windows 子进程环境：`createMinimalOsEnv`/`createWorkerEnv` 把 `HOME` 归一为 Bridge 解析出的用户目录（`USERPROFILE` 原样保留），使 Worker 与 ZCode 子进程使用与主进程相同的数据目录；不透传任意父进程环境变量或凭据。Windows 进程身份探针从 `SystemRoot` 绝对路径启动系统 Windows PowerShell，通过 .NET `Process.GetProcessById().StartTime.Ticks` 读取创建指纹；它不依赖父进程的 `PSModulePath`，查询失败仍为 unknown。
 
-Bridge 只读取官方 builtin/personal provider 配置，不复制、不改写内容，也不将环境或凭据写入任务 metadata。personal 配置的 `config.providerConfigRules.providerRules` 必须为非空数组或对象；已知空 stub 被拒绝。结构验证不能证明 provider 可用或账号有权限。
+Bridge 只读取官方 builtin/personal provider 配置，不复制、不改写内容，也不将环境或凭据写入任务 metadata。personal 配置的 `config.providerConfigRules.providerRules` 必须为数组或对象。空集合只在标准目录 `.zcode/v2/` 的 `provider_config.json` 旁同时存在非空普通文件 `credentials.json` 和 `credential-source` 时通过结构检查。Bridge 只核对这两个文件的元数据，文件存在不代表已授权。
+
+对 Desktop 当前选中的个人 Coding Plan，模型目录与 Worker 会核对账号域、连接类型及官方 Registry，通过随插件分发的 Official Host OAuth 服务检查该套餐的请求授权。此检查可能访问官方服务，不发送模型提示词。只有成功时才在 Account Overlay 中标记可用，验证响应和凭据不进入 Overlay。任务实际请求仍由运行时按模型和账号检查。Start Plan 继续走独立的实时权益检查。
 
 请求模型时优先保留 catalog 中的精确 provider/model。无前缀旧 provider 只有在 catalog 存在同 model 的 account 前缀项，或官方规则确立了对应 account 映射时才解析；不按模型显示名切换其他 provider，catalog 缺席仍由 `session/setModel` 验证配置标识与模型。`account:` 标识不重复加前缀。请求值与 runtime 确认值分别保留，不持久化为工作区默认。
 
