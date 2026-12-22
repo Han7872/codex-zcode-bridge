@@ -786,7 +786,8 @@
       "type": "Unit",
       "gate": "T1",
       "domains": [
-        "zcode-path-discovery"
+        "zcode-path-discovery",
+        "provider-catalog"
       ]
     },
     {

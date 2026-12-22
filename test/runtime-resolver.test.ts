@@ -379,3 +379,120 @@ test("native login requires both markers and a live OAuth verdict for the select
     await assert.rejects(resolver.resolve(), /no provider rules/);
   } finally { cleanup(); }
 });
+
+function nativeFixture() {
+  const { root, cleanup } = makeFixture();
+  const install = makeInstall(root);
+  const dir = path.join(root, ".zcode", "v2");
+  mkdirSync(dir, { recursive: true });
+  const put = (name: string, value: unknown) => writeFileSync(path.join(dir, name), JSON.stringify(value));
+  const providerId = "account:bigmodel-individual-coding-plan";
+  const rule = (mode: string) => ({
+    providerId: "account:bigmodel-" + mode,
+    config: { builtinModelIds: ["fixture"], access: { type: "zhipu-account", accountType: "bigmodel", mode } },
+  });
+  writeFileSync(path.join(install, "resources/config/provider/zcode-builtin.json"), JSON.stringify({
+    revision: 5, config: { providerConfigRules: { providerRules: [
+      rule("individual-coding-plan"), rule("team-coding-plan"), rule("start-plan"),
+    ] } },
+  }));
+  put("provider_config.json", JSON.parse(STUB_PERSONAL));
+  put("credentials.json", {});
+  put("credential-source", "fixture");
+  put("setting.json", {
+    providerFamilyDomain: "bigmodel", providerFamilyConnectionSelections: { bigmodel: { kind: "individual-coding-plan" } },
+  });
+  const resolver = new NodeRuntimeResolver({ env: { ZCODE_WINDOWS_APP_INSTALL_DIR: install }, homeDir: root, packageRoot: root });
+  return { root, dir, cleanup, providerId, resolver, put };
+}
+
+test("native personal access never falls back to stale cache or keys; team and legacy paths survive", async t => {
+  const { root, dir, cleanup, providerId, resolver, put } = nativeFixture();
+  t.after(cleanup);
+  const config = await resolver.resolve();
+  put("coding-plan-cache.json", { entryStatus: { items: {
+    "builtin:bigmodel-coding-plan": { status: "available" },
+    "builtin:bigmodel-team-coding-plan": { status: "available" },
+  } } });
+  put("config.json", { provider: { "builtin:bigmodel-coding-plan": { enabled: true, options: { apiKey: "fixture-only" } } } });
+  const probe = (taskProviderId?: string) => buildLiveAccountProviderPayload(config, root, new AbortController().signal, {
+    taskProviderId, factoryLoader: async () => { throw new Error("unexpected personal probe"); },
+  });
+  const start = await probe("account:bigmodel-start-plan");
+  assert.equal(start?.states[providerId]?.entitled, false);
+  for (const setting of [{}, { providerFamilyDomain: "bigmodel", providerFamilyConnectionSelections: null }]) {
+    put("setting.json", setting);
+    for (const id of [undefined, providerId]) {
+      const result = await probe(id);
+      assert.equal(result?.states[providerId]?.availability, "unavailable");
+      assert.equal(result?.providers[providerId]?.access.entitled, false);
+      assert.equal(result?.states["account:bigmodel-team-coding-plan"]?.entitled, true);
+      assert.doesNotMatch(JSON.stringify(result), /fixture-only/u);
+    }
+  }
+  rmSync(path.join(dir, "credential-source"));
+  put("provider_config.json", JSON.parse(REAL_PERSONAL));
+  assert.equal((await probe(providerId))?.states[providerId]?.entitled, true);
+});
+
+test("native OAuth aborts before loading and redacts loader and service errors", async t => {
+  const { root, cleanup, resolver } = nativeFixture();
+  t.after(cleanup);
+  const config = await resolver.resolve();
+  let loads = 0;
+  const failed = (signal: AbortSignal, stage: string) => buildLiveAccountProviderPayload(config, root, signal, {
+    factoryLoader: async () => {
+      loads++;
+      if (stage === "load") throw new Error("sensitive-fixture");
+      return () => {
+        if (stage === "create") throw new Error("sensitive-fixture");
+        return { resolveProviderRuntimeRequest: async () => { throw new Error("sensitive-fixture"); } };
+      };
+    },
+  });
+  await assert.rejects(failed(AbortSignal.abort("sensitive-fixture"), "load"), /cancelled/u);
+  assert.equal(loads, 0);
+  for (const stage of ["load", "create", "request"]) {
+    await assert.rejects(failed(new AbortController().signal, stage), { message: "Native account authorization failed." });
+  }
+});
+
+for (const stage of ["loader", "request", "cancel"]) {
+  test("native OAuth bounds uncooperative " + stage + " and consumes late settlement", async t => {
+    const { root, cleanup, resolver } = nativeFixture();
+    t.after(cleanup);
+    const config = await resolver.resolve();
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_800_000_000_000 });
+    const caller = new AbortController();
+    let finish!: () => void;
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    let child: AbortSignal | undefined;
+    const result = buildLiveAccountProviderPayload(config, root, caller.signal, {
+      factoryLoader: async () => {
+        if (stage === "loader") { started(); await pending; }
+        return () => ({
+          async resolveProviderRuntimeRequest(_req, options) {
+            child = options?.signal;
+            started();
+            await pending;
+            if (stage === "cancel") throw new Error("late-sensitive-error");
+            return { headersApplied: true, requestAuth: { apiKey: "late-sensitive-key" } };
+          },
+        });
+      },
+    });
+    await ready;
+    const rejected = assert.rejects(result, stage === "cancel" ? /cancelled/u : /timed out/u);
+    if (stage === "cancel") caller.abort("private-reason");
+    else t.mock.timers.tick(15_000);
+    try {
+      await Promise.race([rejected, new Promise<never>((_, reject) =>
+        setImmediate(() => reject(new Error("OAuth did not settle at the deadline"))))]);
+    } finally { finish(); }
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (stage === "loader") assert.equal(child, undefined);
+    else assert.equal(child?.aborted, true);
+  });
+}

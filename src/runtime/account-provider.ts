@@ -140,6 +140,7 @@ export async function buildLiveAccountProviderPayload(
     factoryLoader: typeof import("../adapters/official-host-adapter.js").loadOfficialHostProviderRuntimeAuthFactory;
   },
 ): Promise<AccountProviderPayload | null> {
+  if (signal.aborted) throw new Error("Native account authorization cancelled.");
   const payload = buildAccountProviderPayload(config, options.verifiedSelection, homeDir, options.taskProviderId);
   if (!payload || options.verifiedSelection) return payload;
   const plan = nativeCodingPlan(config, homeDir, options.taskProviderId);
@@ -149,27 +150,61 @@ export async function buildLiveAccountProviderPayload(
   const state = payload.states[providerId];
   const dataBaseDir = zcodeDataBaseDir(config.providerPersonalConfigFile);
   if (!provider || !state || !dataBaseDir) return payload;
-  const factory = await options.factoryLoader(options.workerModuleUrl);
-  const service = factory({
-    dataBaseDir,
-    resolveCurrentAccountAccess: async candidate =>
-      candidate.type === access.type && candidate.accountType === family && candidate.mode === access.mode
-        && nativeCodingPlan(config, homeDir, providerId)?.modelId === modelId
-        ? { type: access.type, family, planKind: access.mode } : null,
+  const entitled = await boundedAuthorization(signal, async (probe, expired) => {
+    const factory = await options.factoryLoader(options.workerModuleUrl);
+    if (expired()) return false;
+    const service = factory({
+      dataBaseDir,
+      resolveCurrentAccountAccess: async candidate =>
+        !expired() && candidate.type === access.type && candidate.accountType === family && candidate.mode === access.mode
+          && nativeCodingPlan(config, homeDir, providerId)?.modelId === modelId
+          ? { type: access.type, family, planKind: access.mode } : null,
+    });
+    if (expired()) return false;
+    const result = await service.resolveProviderRuntimeRequest({
+      providerId, accountAccess: access, modelSelection: { providerId, modelId }, reason: "usage",
+    }, { signal: probe });
+    return !expired() && result.headersApplied === true && isRecord(result.requestAuth)
+      && isNonEmptyString(result.requestAuth.apiKey)
+      && nativeCodingPlan(config, homeDir, providerId)?.modelId === modelId;
   });
-  signal.throwIfAborted();
-  const result = await service.resolveProviderRuntimeRequest({
-    providerId, accountAccess: access, modelSelection: { providerId, modelId }, reason: "usage",
-  }, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
-  signal.throwIfAborted();
-  const entitled = result.headersApplied === true && isRecord(result.requestAuth)
-    && isNonEmptyString(result.requestAuth.apiKey)
-    && nativeCodingPlan(config, homeDir, providerId)?.modelId === modelId;
+  if (signal.aborted) throw new Error("Native account authorization cancelled.");
   provider.access.entitled = entitled;
   state.entitled = entitled;
   state.availability = entitled ? "available" : "unavailable";
   payload.revision = accountProviderRevision(payload.basedOnZCodeBuiltinRevision, payload.providers, payload.states);
   return payload;
+}
+
+// Race even uncooperative loaders and services. Only the caller can update
+// the overlay. Promise.race also handles a late rejection after cancellation.
+async function boundedAuthorization(
+  caller: AbortSignal,
+  authorize: (signal: AbortSignal, expired: () => boolean) => Promise<boolean>,
+): Promise<boolean> {
+  const controller = new AbortController();
+  const timeoutMs = 15_000;
+  const deadline = performance.now() + timeoutMs;
+  const expired = () => controller.signal.aborted || performance.now() >= deadline;
+  let stop!: () => void;
+  const stopped = new Promise<false>(resolve => {
+    stop = () => { resolve(false); controller.abort(); };
+  });
+  caller.addEventListener("abort", stop, { once: true });
+  const timer = setTimeout(stop, timeoutMs);
+  let entitled: boolean;
+  try {
+    entitled = await Promise.race([authorize(controller.signal, expired), stopped]);
+  } catch {
+    // Do not propagate service errors or caller-supplied secrets.
+    throw new Error("Native account authorization failed.");
+  } finally {
+    clearTimeout(timer);
+    caller.removeEventListener("abort", stop);
+  }
+  if (caller.aborted) throw new Error("Native account authorization cancelled.");
+  if (expired()) throw new Error("Native account authorization timed out.");
+  return entitled;
 }
 
 /** Official account settings live under the user's original .zcode directory. */
@@ -355,6 +390,9 @@ function readAccountProviderSource(
     ? taskProviderId
     : null;
 
+  // Native individual plans start closed, including unselected families.
+  // Only the live verdict may elevate them. Legacy installs retain their cache.
+  const nativeAccount = hasNativeAccountState(config.providerPersonalConfigFile);
   const entries = providerRules.map((rule): AccountProviderSourceEntry => {
     const providerId = rule.providerId!;
     const legacyId = configProviderId(providerId, rule);
@@ -369,7 +407,8 @@ function readAccountProviderSource(
     // as entitled; only the exact verified selection can do so.
     const entitled = planKind === "start-plan"
       ? selectedEntitled
-      : cacheStatus === "available" || (legacyConfig.enabled === true && apiKey.length > 0);
+      : !(nativeAccount && planKind === "individual-coding-plan")
+        && (cacheStatus === "available" || (legacyConfig.enabled === true && apiKey.length > 0));
     const desktopCurrent = isCurrentProvider(
       rule,
       legacyId,

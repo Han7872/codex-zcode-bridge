@@ -201,6 +201,8 @@ export class ZCodeModelSettings {
     const launch = buildZCodeAppServerLaunch(config.zcodeEntrypoint, childEnv);
     const controller = new AbortController();
     const providerRuntimeAuth = createOfficialProviderRuntimeAuthResolver({
+      // The reverse RPC resolver serves personal Coding Plan only.
+      isSelected: () => catalogPlan === "current",
       config,
       workerModuleUrl: this.#workerModuleUrl,
       ...(this.#providerRuntimeAuthFactoryLoader
@@ -236,10 +238,12 @@ export class ZCodeModelSettings {
     let primaryError: unknown;
     try {
       const accountPayload = prepareCatalogAccountPayload(
-        await buildLiveAccountProviderPayload(config, this.#homeDir, controller.signal, {
-          workerModuleUrl: this.#workerModuleUrl,
-          factoryLoader: this.#providerRuntimeAuthFactoryLoader ?? loadOfficialHostProviderRuntimeAuthFactory,
-        }),
+        catalogPlan === "start_plan"
+          ? buildAccountProviderPayload(config, undefined, this.#homeDir)
+          : await buildLiveAccountProviderPayload(config, this.#homeDir, controller.signal, {
+              workerModuleUrl: this.#workerModuleUrl,
+              factoryLoader: this.#providerRuntimeAuthFactoryLoader ?? loadOfficialHostProviderRuntimeAuthFactory,
+            }),
         catalogPlan,
       );
       if (accountPayload) {

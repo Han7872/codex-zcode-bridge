@@ -291,6 +291,7 @@ function nativeCodingPlan(config2, homeDir, requested) {
   return modelId ? { providerId, modelId, access, family } : null;
 }
 async function buildLiveAccountProviderPayload(config2, homeDir, signal, options) {
+  if (signal.aborted) throw new Error("Native account authorization cancelled.");
   const payload = buildAccountProviderPayload(config2, options.verifiedSelection, homeDir, options.taskProviderId);
   if (!payload || options.verifiedSelection) return payload;
   const plan = nativeCodingPlan(config2, homeDir, options.taskProviderId);
@@ -300,25 +301,55 @@ async function buildLiveAccountProviderPayload(config2, homeDir, signal, options
   const state = payload.states[providerId];
   const dataBaseDir = zcodeDataBaseDir(config2.providerPersonalConfigFile);
   if (!provider || !state || !dataBaseDir) return payload;
-  const factory = await options.factoryLoader(options.workerModuleUrl);
-  const service = factory({
-    dataBaseDir,
-    resolveCurrentAccountAccess: async (candidate) => candidate.type === access.type && candidate.accountType === family && candidate.mode === access.mode && nativeCodingPlan(config2, homeDir, providerId)?.modelId === modelId ? { type: access.type, family, planKind: access.mode } : null
+  const entitled = await boundedAuthorization(signal, async (probe, expired) => {
+    const factory = await options.factoryLoader(options.workerModuleUrl);
+    if (expired()) return false;
+    const service = factory({
+      dataBaseDir,
+      resolveCurrentAccountAccess: async (candidate) => !expired() && candidate.type === access.type && candidate.accountType === family && candidate.mode === access.mode && nativeCodingPlan(config2, homeDir, providerId)?.modelId === modelId ? { type: access.type, family, planKind: access.mode } : null
+    });
+    if (expired()) return false;
+    const result = await service.resolveProviderRuntimeRequest({
+      providerId,
+      accountAccess: access,
+      modelSelection: { providerId, modelId },
+      reason: "usage"
+    }, { signal: probe });
+    return !expired() && result.headersApplied === true && isRecord2(result.requestAuth) && isNonEmptyString(result.requestAuth.apiKey) && nativeCodingPlan(config2, homeDir, providerId)?.modelId === modelId;
   });
-  signal.throwIfAborted();
-  const result = await service.resolveProviderRuntimeRequest({
-    providerId,
-    accountAccess: access,
-    modelSelection: { providerId, modelId },
-    reason: "usage"
-  }, { signal: AbortSignal.any([signal, AbortSignal.timeout(15e3)]) });
-  signal.throwIfAborted();
-  const entitled = result.headersApplied === true && isRecord2(result.requestAuth) && isNonEmptyString(result.requestAuth.apiKey) && nativeCodingPlan(config2, homeDir, providerId)?.modelId === modelId;
+  if (signal.aborted) throw new Error("Native account authorization cancelled.");
   provider.access.entitled = entitled;
   state.entitled = entitled;
   state.availability = entitled ? "available" : "unavailable";
   payload.revision = accountProviderRevision(payload.basedOnZCodeBuiltinRevision, payload.providers, payload.states);
   return payload;
+}
+async function boundedAuthorization(caller, authorize) {
+  const controller = new AbortController();
+  const timeoutMs = 15e3;
+  const deadline = performance.now() + timeoutMs;
+  const expired = () => controller.signal.aborted || performance.now() >= deadline;
+  let stop;
+  const stopped = new Promise((resolve) => {
+    stop = () => {
+      resolve(false);
+      controller.abort();
+    };
+  });
+  caller.addEventListener("abort", stop, { once: true });
+  const timer = setTimeout(stop, timeoutMs);
+  let entitled;
+  try {
+    entitled = await Promise.race([authorize(controller.signal, expired), stopped]);
+  } catch {
+    throw new Error("Native account authorization failed.");
+  } finally {
+    clearTimeout(timer);
+    caller.removeEventListener("abort", stop);
+  }
+  if (caller.aborted) throw new Error("Native account authorization cancelled.");
+  if (expired()) throw new Error("Native account authorization timed out.");
+  return entitled;
 }
 function accountSettingFile(homeDir) {
   return path3.join(homeDir, ".zcode", "v2", "setting.json");
@@ -429,6 +460,7 @@ function readAccountProviderSource(config2, verifiedSelection, homeDir, taskProv
   const connectionSelections = asRecord(rawConnectionSelections);
   const connectionSelectionsInvalid = connectionSelectionsPresent && !isRecord2(rawConnectionSelections);
   const taskAccountProviderId = taskProviderId && providerRules.some((rule) => rule.providerId === taskProviderId) ? taskProviderId : null;
+  const nativeAccount = hasNativeAccountState(config2.providerPersonalConfigFile);
   const entries = providerRules.map((rule) => {
     const providerId = rule.providerId;
     const legacyId = configProviderId(providerId, rule);
@@ -438,7 +470,7 @@ function readAccountProviderSource(config2, verifiedSelection, homeDir, taskProv
     const options = asRecord(legacyConfig.options);
     const apiKey = typeof options.apiKey === "string" ? options.apiKey.trim() : "";
     const selectedEntitled = verifiedSelection?.providerId === providerId;
-    const entitled = planKind === "start-plan" ? selectedEntitled : cacheStatus === "available" || legacyConfig.enabled === true && apiKey.length > 0;
+    const entitled = planKind === "start-plan" ? selectedEntitled : !(nativeAccount && planKind === "individual-coding-plan") && (cacheStatus === "available" || legacyConfig.enabled === true && apiKey.length > 0);
     const desktopCurrent = isCurrentProvider(
       rule,
       legacyId,

@@ -92,6 +92,22 @@ test("model catalog uses the official Provider Runtime Auth path and never retur
     );
     assert.equal((startReply?.result as Record<string, unknown>).headersApplied, false);
     assert.doesNotMatch(JSON.stringify(replies), /synthetic-persisted-coding-key/u);
+
+    // Even an unsolicited Coding header request during an explicit Start read
+    // must not trigger a personal OAuth lookup.
+    const dir = path.dirname(fixture.config.providerPersonalConfigFile);
+    await writeFile(path.join(dir, "credentials.json"), "{}");
+    await writeFile(path.join(dir, "credential-source"), "fixture");
+    await writeFile(path.join(dir, "setting.json"), JSON.stringify({
+      providerFamilyDomain: "bigmodel",
+      providerFamilyConnectionSelections: { bigmodel: { kind: "individual-coding-plan" } },
+    }));
+    replies.length = 0;
+    const start = await settings.listRoutingCatalog(fixture.root, { plan: "start_plan" });
+    assert.equal(sessions, 2);
+    assert.equal(authFactoryCalls, 1);
+    assert.equal(start.models[0]?.label, "Official auth accepted:no start:no");
+    assert.doesNotMatch(JSON.stringify(replies), /synthetic-official-runtime-auth/u);
   } finally {
     await fixture.cleanup();
   }

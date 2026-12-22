@@ -1,9 +1,9 @@
 # ZCode 运行配置边界
 
 > Status: AUTHORITATIVE
-> Last updated: 2026-12-22（官方个人 Coding Plan 登录适配）
-> Last verified: 2026-12-22，Windows 上核对 ZCode Desktop 4.2.1 的个人 Coding Plan 模型目录、GLM-5.3-Flash 派发及释放。未验证其他套餐的真实调用。
-> Verified against: `653f4fef26d0d18ecc64fd7678f5e5de0ba81fe2` 加本分支官方账号适配。
+> Last updated: 2026-12-22（个人 Coding Plan 登录、套餐隔离与探测超时）
+> Last verified: 2026-12-22，Windows 隔离测试核对个人账户授权、取消及 Start 目录隔离。此前在 Windows 上核对 ZCode Desktop 4.2.1 的个人 Coding Plan 模型目录、GLM-5.3-Flash 派发及释放。未验证其他套餐的真实调用。
+> Verified against: `a83a98e5aa6b7251b14ccdc69ba3fac69696f40d` 加本分支套餐隔离和超时修复。
 
 当前生产路径是 `node <installed-runtime>/resources/glm/zcode.cjs app-server --stdio --surface desktop`，不是历史 CLI `--prompt --json`。任务 Adapter 与模型目录探测共用 `createInstalledOfficialHostSessionFactory` 的同一启动合同；安装版兼容性由 `OfficialAppServerRuntimeResolver` 检查，配置项与用户设置方法见仓库 README。
 
@@ -85,7 +85,9 @@ Windows 子进程环境：`createMinimalOsEnv`/`createWorkerEnv` 把 `HOME` 归�
 
 Bridge 只读取官方 builtin/personal provider 配置，不复制、不改写内容，也不将环境或凭据写入任务 metadata。personal 配置的 `config.providerConfigRules.providerRules` 必须为数组或对象。空集合只在标准目录 `.zcode/v2/` 的 `provider_config.json` 旁同时存在非空普通文件 `credentials.json` 和 `credential-source` 时通过结构检查。Bridge 只核对这两个文件的元数据，文件存在不代表已授权。
 
-对 Desktop 当前选中的个人 Coding Plan，模型目录与 Worker 会核对账号域、连接类型及官方 Registry，通过随插件分发的 Official Host OAuth 服务检查该套餐的请求授权。此检查可能访问官方服务，不发送模型提示词。只有成功时才在 Account Overlay 中标记可用，验证响应和凭据不进入 Overlay。任务实际请求仍由运行时按模型和账号检查。Start Plan 继续走独立的实时权益检查。
+对 Desktop 当前选中的个人 Coding Plan，模型目录与 Worker 会核对账号域、连接类型及官方 Registry，通过随插件分发的 Official Host OAuth 服务检查该套餐的请求授权。此检查可能访问官方服务，不发送模型提示词。只有成功时才在 Account Overlay 中标记可用，验证响应和凭据不进入 Overlay。任务实际请求仍由运行时按模型和账号检查。原生登录标记齐全时，旧缓存或旧密钥不能单独授权个人套餐。未选择、选择无效或探测期间切换套餐时，个人套餐保持不可用。无原生登录标记的旧配置和非个人套餐沿用各自的判断规则。
+
+每次主动授权探测从加载服务开始最多等待 15 秒。超时或调用方取消时，Bridge 发出中止信号并停止等待，忽略底层服务迟到的响应。底层服务若不支持中止，已经发出的请求仍可能继续。显式读取 Start Plan 目录跳过个人套餐探测，同时拒绝个人套餐的反向授权请求。Start Plan 任务继续走独立的实时权益检查。
 
 请求模型时优先保留 catalog 中的精确 provider/model。无前缀旧 provider 只有在 catalog 存在同 model 的 account 前缀项，或官方规则确立了对应 account 映射时才解析；不按模型显示名切换其他 provider，catalog 缺席仍由 `session/setModel` 验证配置标识与模型。`account:` 标识不重复加前缀。请求值与 runtime 确认值分别保留，不持久化为工作区默认。
 
